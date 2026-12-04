@@ -251,7 +251,8 @@ class TestProfilesAPIStart:
 
         assert response.status_code == 200
         data = response.json()
-        assert data["status"] == "running"
+        # Start is asynchronous; GET /profiles/{id}/ready reports boot progress.
+        assert data["status"] == "starting"
         assert data["container_id"] == "container-id"
         assert data["adb_port"] == 5555
 
