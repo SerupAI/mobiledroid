@@ -21,7 +21,7 @@ ditto-mobile/
 
 - **API**: FastAPI with PostgreSQL, manages profiles and orchestrates Docker containers
 - **UI**: Next.js with TanStack Query, provides device management interface
-- **AI Agent**: Claude 4.5 Sonnet for natural language Android device control
+- **AI Agent**: Claude Sonnet 5.5 for natural language Android device control
 - **Containers**: Redroid (Android in Docker) instances per profile
 - **ADB**: Connects to containers via internal Docker network (`mobiledroid-{profile_id}:5555`)
 - **ws-scrcpy**: Web-based screen mirroring (future real-time view)
@@ -175,7 +175,7 @@ networks:
 
 ## AI Agent (Natural Language Device Control)
 
-The MobileDroid AI Agent provides intelligent Android device automation through natural language commands using Claude 4.5 Sonnet.
+The MobileDroid AI Agent provides intelligent Android device automation through natural language commands using Claude Sonnet 5.5.
 
 ### Quick Start
 
@@ -191,7 +191,7 @@ curl -X POST http://34.235.77.142:8100/chat/profiles/{profile_id} \
 ```
 User Command → Chat API → Integration Service → AI Agent → Device Control
                                     ↓              ↓
-                            Claude 4.5 AI ← Screenshot + UI Analysis
+                            Claude AI ← Screenshot + UI Analysis
 ```
 
 ### Example Commands
@@ -238,7 +238,7 @@ POST /chat/profiles/{profile_id}
 
 **Components:**
 - **Vision Service**: Screenshots + UI hierarchy analysis
-- **Claude 4.5 AI**: Task understanding and action planning  
+- **Claude AI**: Task understanding and action planning  
 - **Action Executor**: Device control via ADB (tap, type, swipe, etc.)
 - **Integration Service**: Database-driven LLM configuration
 
@@ -254,7 +254,7 @@ POST /chat/profiles/{profile_id}
 
 The agent uses database-driven LLM configuration:
 - **Provider**: Anthropic (Claude)
-- **Model**: claude-sonnet-4-5-20250929
+- **Model**: claude-sonnet-5-5 by default (all model names live in `packages/api/src/agent/model_catalog.py`)
 - **Max Steps**: Configurable per request (default: 20)
 - **Temperature**: 0.0 (deterministic responses)
 

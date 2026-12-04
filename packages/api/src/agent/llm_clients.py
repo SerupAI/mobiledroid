@@ -4,6 +4,8 @@ import asyncio
 from typing import Any
 import structlog
 
+from .model_catalog import upgrade as upgrade_model
+
 logger = structlog.get_logger()
 
 
@@ -20,7 +22,7 @@ class LiteLLMClient:
         """Initialize LiteLLM client.
 
         Args:
-            model: Model name in LiteLLM format (e.g., "anthropic/claude-3-5-sonnet-20241022")
+            model: Model name in LiteLLM format (e.g., "anthropic/claude-sonnet-5-5")
                    or just model name if provider is specified
             api_key: API key for the provider
             provider_name: Provider name (anthropic, openai, google)
@@ -30,21 +32,11 @@ class LiteLLMClient:
 
         self.litellm = litellm
 
-        # Build model name with provider prefix if needed
-        if provider_name and "/" not in model:
-            # Map provider names to LiteLLM prefixes
-            provider_prefix = {
-                "anthropic": "anthropic",
-                "openai": "openai",
-                "google": "gemini",
-            }.get(provider_name, provider_name)
-            self.model = f"{provider_prefix}/{model}"
-        else:
-            self.model = model
+        self.provider_name = provider_name
+        self.model = self._litellm_name(model)
 
         self.api_key = api_key
-        self.provider_name = provider_name
-        self.fallback_models = fallback_models or []
+        self.fallback_models = [upgrade_model(m) for m in (fallback_models or [])]
 
         # Set API key in environment for LiteLLM
         self._set_api_key(provider_name, api_key)
@@ -75,6 +67,18 @@ class LiteLLMClient:
             elif "gemini" in self.model.lower():
                 os.environ["GEMINI_API_KEY"] = api_key
 
+    def _litellm_name(self, model: str) -> str:
+        """Current model name with LiteLLM's provider prefix."""
+        model = upgrade_model(model, self.provider_name)
+        if self.provider_name and "/" not in model:
+            prefix = {
+                "anthropic": "anthropic",
+                "openai": "openai",
+                "google": "gemini",
+            }.get(self.provider_name, self.provider_name)
+            return f"{prefix}/{model}"
+        return model
+
     async def create_message(
         self,
         messages: list[dict[str, Any]],
@@ -97,8 +101,8 @@ class LiteLLMClient:
         """
         loop = asyncio.get_event_loop()
 
-        # Use provided model or default
-        use_model = model or self.model
+        # Use provided model or default (always current + provider-prefixed)
+        use_model = self._litellm_name(model) if model else self.model
 
         # Build LiteLLM messages (prepend system as a message)
         litellm_messages = [{"role": "system", "content": system}]
@@ -174,13 +178,9 @@ def create_llm_client(
         LiteLLMClient instance
     """
     # Default models for each provider
-    default_models = {
-        "anthropic": "claude-sonnet-4-5-20250929",
-        "openai": "gpt-4o",
-        "google": "gemini-2.0-flash",
-    }
-
-    use_model = model or default_models.get(provider_name, "gpt-4o")
+    # Empty -> provider default; retired names (e.g. from an old database row)
+    # -> their replacement. See model_catalog.py.
+    use_model = upgrade_model(model, provider_name)
 
     return LiteLLMClient(
         model=use_model,

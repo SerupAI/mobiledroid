@@ -13,6 +13,7 @@ from .actions import Action, ActionExecutor, ActionType
 from .prompts import AGENT_SYSTEM_PROMPT, get_task_prompt
 from .vision import VisionService
 from .llm_clients import LiteLLMClient, create_llm_client
+from .model_catalog import DEFAULT_MODEL, upgrade as upgrade_model
 
 logger = structlog.get_logger()
 
@@ -23,7 +24,7 @@ class AgentConfig:
 
     max_steps: int = 50
     step_delay: float = 1.0  # Seconds to wait between steps
-    llm_model: str = "claude-sonnet-4-5-20250929"
+    llm_model: str = DEFAULT_MODEL
     llm_provider: str = "anthropic"  # anthropic, openai, or google
     temperature: float = 0.0
     stuck_detection_threshold: int = 3  # Max identical screenshots before stuck
@@ -71,6 +72,8 @@ class MobileDroidAgent:
         """
         self.device = device
         self.config = config or AgentConfig()
+        # A retired model name stored in an integration is replaced here.
+        self.config.llm_model = upgrade_model(self.config.llm_model)
 
         # Override provider from config if specified
         if config and config.llm_provider:
