@@ -39,6 +39,10 @@ class AgentStep:
     action: Action
     result: dict[str, Any]
     screenshot_b64: str | None = None
+    # UI tree and screen size at the moment the action was chosen; the script
+    # recorder turns taps into element selectors from these.
+    ui_elements: list[dict[str, Any]] | None = None
+    screen_size: tuple[int, int] | None = None
 
 
 @dataclass
@@ -177,6 +181,8 @@ class MobileDroidAgent:
                             action=recovery_action,
                             result=result,
                             screenshot_b64=state["screenshot"],
+                            ui_elements=state["ui_elements"],
+                            screen_size=(state["screen_width"], state["screen_height"]),
                         )
                         steps.append(step)
                         
@@ -225,6 +231,8 @@ class MobileDroidAgent:
                     action=action,
                     result=result,
                     screenshot_b64=state["screenshot"],
+                    ui_elements=state["ui_elements"],
+                    screen_size=(state["screen_width"], state["screen_height"]),
                 )
                 steps.append(step)
 

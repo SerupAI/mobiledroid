@@ -209,8 +209,8 @@ class DockerService:
                     "mobiledroid.profile_name": name,
                     "mobiledroid.proxy_mode": mode,
                 },
-                "mem_limit": "4g",
-                "cpu_quota": 200000,  # 2 CPU cores
+                "mem_limit": settings.phone_memory,
+                "nano_cpus": int(settings.phone_cpus * 1_000_000_000),
                 "tmpfs": {"/dev/shm": "size=256m"},
             }
 

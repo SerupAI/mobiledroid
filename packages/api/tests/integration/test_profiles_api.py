@@ -16,6 +16,9 @@ def mock_services():
         mock_docker.remove_container = AsyncMock(return_value=True)
         mock_docker.wait_for_boot = AsyncMock(return_value=True)
         mock_docker.get_container_status.return_value = None
+        mock_docker.fingerprint_service.complete_fingerprint.side_effect = lambda fp: dict(fp)
+        mock_docker.get_running_proxy_mode.return_value = None
+        mock_docker.proxy_mode.side_effect = lambda proxy: "none"
         mock_docker_cls.return_value = mock_docker
 
         mock_adb = MagicMock()
