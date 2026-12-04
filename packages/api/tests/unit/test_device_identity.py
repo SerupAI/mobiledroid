@@ -31,13 +31,25 @@ S24 = {
     "locale": "zh_CN",
 }
 
-CATALOG = Path(__file__).resolve().parents[4] / "config" / "fingerprints" / "devices.json"
+def _find_catalog() -> Path | None:
+    """config/fingerprints/devices.json, wherever the tests run from (repo or image)."""
+    here = Path(__file__).resolve()
+    for base in [*here.parents, Path.cwd()]:
+        candidate = base / "config" / "fingerprints" / "devices.json"
+        if candidate.exists():
+            return candidate
+    return None
+
+
+CATALOG = _find_catalog()
 
 
 @pytest.fixture(autouse=True)
 def _catalog(monkeypatch):
     from src.config import settings
 
+    if CATALOG is None:
+        pytest.skip("device catalog not available in this environment")
     monkeypatch.setattr(settings, "fingerprints_path", str(CATALOG))
 
 
