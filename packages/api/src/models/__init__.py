@@ -10,6 +10,7 @@ from src.models.integration import Integration
 from src.models.chat import ChatSession, ChatMessage, ChatMessageRole
 from src.models.proxy import Proxy
 from src.models.connector import ServiceConnector, ConnectorType
+from src.models.automation_script import AutomationScript
 
 __all__ = [
     "Base",
@@ -26,4 +27,5 @@ __all__ = [
     "Proxy",
     "ServiceConnector",
     "ConnectorType",
+    "AutomationScript",
 ]

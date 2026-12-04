@@ -13,6 +13,7 @@ from src.routers.proxies import router as proxies_router
 from src.routers.connectors import router as connectors_router
 from src.routers.admin import router as admin_router
 from src.routers.apps import router as apps_router
+from src.routers.scripts import router as scripts_router
 
 __all__ = [
     "profiles_router",
@@ -28,4 +29,5 @@ __all__ = [
     "connectors_router",
     "admin_router",
     "apps_router",
+    "scripts_router",
 ]

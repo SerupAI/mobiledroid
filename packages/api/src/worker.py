@@ -123,10 +123,11 @@ async def execute_task(ctx: dict[str, Any], task_id: str) -> dict[str, Any]:
             agent = await MobileDroidAgent.connect(
                 host=host,
                 port=int(port),
-                anthropic_api_key=chat_config.api_key,
+                api_key=chat_config.api_key,
                 config=AgentConfig(
                     max_steps=task.max_retries * 10 + 20,  # More steps for tasks
                     llm_model=chat_config.model_name,
+                    llm_provider=chat_config.provider_name,
                     temperature=chat_config.temperature,
                 ),
             )

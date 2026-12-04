@@ -23,6 +23,7 @@ from src.routers import (
     connectors_router,
     admin_router,
     apps_router,
+    scripts_router,
 )
 
 # Configure structured logging
@@ -174,6 +175,7 @@ app.include_router(proxies_router)
 app.include_router(connectors_router)
 app.include_router(admin_router)
 app.include_router(apps_router)
+app.include_router(scripts_router)
 
 
 # Health check endpoint

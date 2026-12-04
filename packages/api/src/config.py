@@ -48,6 +48,13 @@ class Settings(BaseSettings):
     hide_debug_props: bool = False
     # Sidecar that routes a profile's whole network through its proxy.
     tunnel_image: str = "xjasonlyu/tun2socks:v2.7.0"
+    # Resources per phone. Android 14 boots in ~2 GB; 3 GB leaves room for
+    # Instagram/TikTok. On a 12 GB host that is ~3 phones plus the API stack.
+    phone_memory: str = "3g"
+    phone_cpus: float = 2.0
+    # Optional OmniParser server (microsoft/OmniParser omniparserserver) used
+    # when a script step's element isn't in Android's UI tree.
+    omniparser_url: str | None = None
 
     # ADB
     adb_host: str = "localhost"

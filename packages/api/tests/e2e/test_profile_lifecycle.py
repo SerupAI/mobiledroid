@@ -17,6 +17,14 @@ from unittest.mock import patch, MagicMock, AsyncMock
 USE_REAL_DOCKER = os.environ.get("E2E_REAL_DOCKER", "0") == "1"
 
 
+
+def _docker_mock():
+    mock = MagicMock()
+    mock.fingerprint_service.complete_fingerprint.side_effect = lambda fp: dict(fp)
+    mock.get_running_proxy_mode.return_value = None
+    mock.proxy_mode.side_effect = lambda proxy: "none"
+    return mock
+
 @pytest.mark.asyncio
 class TestProfileLifecycleE2E:
     """End-to-end tests for complete profile lifecycle."""
@@ -27,6 +35,9 @@ class TestProfileLifecycleE2E:
              patch("src.routers.profiles.ADBService") as mock_adb_cls:
             # Setup mocks
             mock_docker = MagicMock()
+            mock_docker.fingerprint_service.complete_fingerprint.side_effect = lambda fp: dict(fp)
+            mock_docker.get_running_proxy_mode.return_value = None
+            mock_docker.proxy_mode.side_effect = lambda proxy: "none"
             mock_docker.create_container = AsyncMock(return_value=("e2e-container-id", 5556))
             mock_docker.wait_for_boot = AsyncMock(return_value=True)
             mock_docker.stop_container = AsyncMock(return_value=True)
@@ -102,6 +113,12 @@ class TestProfileLifecycleE2E:
                 return port
 
             mock_docker = MagicMock()
+
+            mock_docker.fingerprint_service.complete_fingerprint.side_effect = lambda fp: dict(fp)
+
+            mock_docker.get_running_proxy_mode.return_value = None
+
+            mock_docker.proxy_mode.side_effect = lambda proxy: "none"
             mock_docker.create_container = AsyncMock(
                 side_effect=lambda **kwargs: (f"container-{kwargs['profile_id']}", get_next_port())
             )
@@ -157,6 +174,12 @@ class TestProfileLifecycleE2E:
             container_state = {"running": False}
 
             mock_docker = MagicMock()
+
+            mock_docker.fingerprint_service.complete_fingerprint.side_effect = lambda fp: dict(fp)
+
+            mock_docker.get_running_proxy_mode.return_value = None
+
+            mock_docker.proxy_mode.side_effect = lambda proxy: "none"
             mock_docker.create_container = AsyncMock(return_value=("restart-container", 5560))
             mock_docker.wait_for_boot = AsyncMock(return_value=True)
             mock_docker.start_container = AsyncMock(return_value=True)
@@ -217,6 +240,12 @@ class TestErrorRecoveryE2E:
                 return boot_attempt[0] >= 2  # Fail first, succeed second
 
             mock_docker = MagicMock()
+
+            mock_docker.fingerprint_service.complete_fingerprint.side_effect = lambda fp: dict(fp)
+
+            mock_docker.get_running_proxy_mode.return_value = None
+
+            mock_docker.proxy_mode.side_effect = lambda proxy: "none"
             mock_docker.create_container = AsyncMock(return_value=("boot-fail-container", 5565))
             mock_docker.wait_for_boot = AsyncMock(side_effect=boot_with_retry)
             mock_docker.stop_container = AsyncMock(return_value=True)
@@ -254,6 +283,9 @@ class TestErrorRecoveryE2E:
         with patch("src.routers.profiles.DockerService") as mock_docker_cls, \
              patch("src.routers.profiles.ADBService") as mock_adb_cls:
             mock_docker = MagicMock()
+            mock_docker.fingerprint_service.complete_fingerprint.side_effect = lambda fp: dict(fp)
+            mock_docker.get_running_proxy_mode.return_value = None
+            mock_docker.proxy_mode.side_effect = lambda proxy: "none"
             mock_docker.create_container = AsyncMock(return_value=("concurrent-container", 5570))
             mock_docker.wait_for_boot = AsyncMock(return_value=True)
             mock_docker.stop_container = AsyncMock(return_value=True)
@@ -305,7 +337,7 @@ class TestDataPersistenceE2E:
 
     async def test_profile_data_persists(self, client, sample_profile_data):
         """Test that profile data persists across API calls."""
-        with patch("src.routers.profiles.DockerService"), \
+        with patch("src.routers.profiles.DockerService", return_value=_docker_mock()), \
              patch("src.routers.profiles.ADBService"):
             # Create profile
             create_response = await client.post("/profiles", json=sample_profile_data)
@@ -323,7 +355,7 @@ class TestDataPersistenceE2E:
 
     async def test_profile_updates_persist(self, client, sample_profile_data):
         """Test that profile updates persist."""
-        with patch("src.routers.profiles.DockerService"), \
+        with patch("src.routers.profiles.DockerService", return_value=_docker_mock()), \
              patch("src.routers.profiles.ADBService"):
             # Create profile
             create_response = await client.post("/profiles", json=sample_profile_data)
