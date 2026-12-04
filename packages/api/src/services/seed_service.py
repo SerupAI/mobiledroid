@@ -1,12 +1,12 @@
 """Service for seeding initial database data."""
 
 from uuid6 import uuid7
-from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 import structlog
 
+from src.agent import model_catalog
 from src.models.llm_provider import LLMProvider
 from src.models.llm_model import LLMModel
 from src.models.integration import Integration, IntegrationPurpose
@@ -53,7 +53,15 @@ class SeedService:
         is_seeded = await self._is_seeded()
 
         if is_seeded and not force:
-            logger.info("Database already seeded, skipping (use force=True to re-seed)")
+            # Still keep the model list current: add new models, retire old
+            # ones and move integrations off them (see model_catalog.py).
+            try:
+                await self._seed_models()
+                await self.db.commit()
+            except Exception as e:
+                await self.db.rollback()
+                logger.error("Failed to refresh models", error=str(e))
+            logger.info("Database already seeded; model list refreshed")
             return
 
         if is_seeded and force:
@@ -140,131 +148,71 @@ class SeedService:
             logger.warning("No providers found, cannot seed models")
             return
         
-        models = []
-        
-        # Anthropic models
-        if "anthropic" in providers:
-            anthropic_id = providers["anthropic"].id
-            models.extend([
-                {
-                    "id": str(uuid7()),
-                    "provider_id": anthropic_id,
-                    "name": "claude-sonnet-4-5-20250929",
-                    "display_name": "Claude 4.5 Sonnet",
-                    "description": "Most capable Claude model for complex reasoning and analysis",
-                    "max_tokens": 200000,
-                    "supports_streaming": True,
-                    "supports_images": True,
-                    "supports_functions": True,
-                    "input_cost_per_million": Decimal("3.00"),
-                    "output_cost_per_million": Decimal("15.00"),
-                    "speed_tier": "fast",
-                    "quality_tier": "high",
-                },
-                {
-                    "id": str(uuid7()),
-                    "provider_id": anthropic_id,
-                    "name": "claude-3-haiku-20240307",
-                    "display_name": "Claude 3 Haiku",
-                    "description": "Fast and affordable model for simple tasks",
-                    "max_tokens": 200000,
-                    "supports_streaming": True,
-                    "supports_images": True,
-                    "supports_functions": False,
-                    "input_cost_per_million": Decimal("0.25"),
-                    "output_cost_per_million": Decimal("1.25"),
-                    "speed_tier": "fast",
-                    "quality_tier": "medium",
-                },
-            ])
-        
-        # OpenAI models
-        if "openai" in providers:
-            openai_id = providers["openai"].id
-            models.extend([
-                {
-                    "id": str(uuid7()),
-                    "provider_id": openai_id,
-                    "name": "gpt-4o",
-                    "display_name": "GPT-4 Omni",
-                    "description": "Most capable GPT-4 model",
-                    "max_tokens": 128000,
-                    "supports_streaming": True,
-                    "supports_images": True,
-                    "supports_functions": True,
-                    "input_cost_per_million": Decimal("5.00"),
-                    "output_cost_per_million": Decimal("15.00"),
-                    "speed_tier": "medium",
-                    "quality_tier": "high",
-                },
-                {
-                    "id": str(uuid7()),
-                    "provider_id": openai_id,
-                    "name": "gpt-4o-mini",
-                    "display_name": "GPT-4 Omni Mini",
-                    "description": "Efficient model for most tasks",
-                    "max_tokens": 128000,
-                    "supports_streaming": True,
-                    "supports_images": True,
-                    "supports_functions": True,
-                    "input_cost_per_million": Decimal("0.15"),
-                    "output_cost_per_million": Decimal("0.60"),
-                    "speed_tier": "fast",
-                    "quality_tier": "medium",
-                },
-            ])
+        # Current models come from the catalog; see src/agent/model_catalog.py.
+        for provider_name, entries in model_catalog.CATALOG.items():
+            provider = providers.get(provider_name)
+            if not provider:
+                continue
+            for entry in entries:
+                result = await self.db.execute(
+                    select(LLMModel).where(
+                        LLMModel.name == entry["name"],
+                        LLMModel.provider_id == provider.id,
+                    )
+                )
+                existing = result.scalar_one_or_none()
+                if existing:
+                    existing.display_name = entry["display_name"]
+                    existing.description = entry["description"]
+                    existing.active = True
+                    existing.deprecated = False
+                    continue
+                self.db.add(
+                    LLMModel(
+                        id=str(uuid7()),
+                        provider_id=provider.id,
+                        name=entry["name"],
+                        display_name=entry["display_name"],
+                        description=entry["description"],
+                        max_tokens=entry["max_tokens"],
+                        supports_streaming=True,
+                        supports_images=True,
+                        supports_functions=True,
+                        speed_tier=entry["speed_tier"],
+                        quality_tier=entry["quality_tier"],
+                    )
+                )
+                logger.info("Created model", name=entry["name"])
+        await self.db.flush()
 
-        # Google/Gemini models
-        if "google" in providers:
-            google_id = providers["google"].id
-            models.extend([
-                {
-                    "id": str(uuid7()),
-                    "provider_id": google_id,
-                    "name": "gemini-2.0-flash",
-                    "display_name": "Gemini 2.0 Flash",
-                    "description": "Fast and capable Gemini model for multimodal tasks",
-                    "max_tokens": 1000000,
-                    "supports_streaming": True,
-                    "supports_images": True,
-                    "supports_functions": True,
-                    "input_cost_per_million": Decimal("0.10"),
-                    "output_cost_per_million": Decimal("0.40"),
-                    "speed_tier": "fast",
-                    "quality_tier": "high",
-                },
-                {
-                    "id": str(uuid7()),
-                    "provider_id": google_id,
-                    "name": "gemini-1.5-pro",
-                    "display_name": "Gemini 1.5 Pro",
-                    "description": "Advanced Gemini model with 1M context window",
-                    "max_tokens": 1000000,
-                    "supports_streaming": True,
-                    "supports_images": True,
-                    "supports_functions": True,
-                    "input_cost_per_million": Decimal("1.25"),
-                    "output_cost_per_million": Decimal("5.00"),
-                    "speed_tier": "medium",
-                    "quality_tier": "high",
-                },
-            ])
-        
-        for model_data in models:
-            # Check if model already exists
-            result = await self.db.execute(
+        # Retire old models and move anything that used them to the replacement.
+        result = await self.db.execute(
+            select(LLMModel).where(LLMModel.name.in_(list(model_catalog.UPGRADES)))
+        )
+        for old in result.scalars().all():
+            old.active = False
+            old.deprecated = True
+            new_result = await self.db.execute(
                 select(LLMModel).where(
-                    LLMModel.name == model_data["name"],
-                    LLMModel.provider_id == model_data["provider_id"]
+                    LLMModel.name == model_catalog.UPGRADES[old.name],
+                    LLMModel.provider_id == old.provider_id,
                 )
             )
-            existing = result.scalar_one_or_none()
-            
-            if not existing:
-                model = LLMModel(**model_data)
-                self.db.add(model)
-                logger.info("Created model", name=model_data["name"])
-    
+            replacement = new_result.scalar_one_or_none()
+            if not replacement:
+                continue
+            moved = await self.db.execute(
+                select(Integration).where(Integration.model_id == old.id)
+            )
+            for integration in moved.scalars().all():
+                integration.model_id = replacement.id
+                logger.info(
+                    "Moved integration to current model",
+                    integration=integration.name,
+                    old=old.name,
+                    new=replacement.name,
+                )
+
     async def _seed_integrations(self) -> None:
         """Seed default integrations with fallback chain.
 
@@ -276,7 +224,7 @@ class SeedService:
             select(LLMModel)
             .join(LLMProvider)
             .where(
-                LLMModel.name == "claude-sonnet-4-5-20250929",
+                LLMModel.name == model_catalog.DEFAULT_MODELS["anthropic"],
                 LLMProvider.name == "anthropic"
             )
         )
@@ -286,7 +234,7 @@ class SeedService:
             select(LLMModel)
             .join(LLMProvider)
             .where(
-                LLMModel.name == "gpt-4o",
+                LLMModel.name == model_catalog.DEFAULT_MODELS["openai"],
                 LLMProvider.name == "openai"
             )
         )
@@ -296,7 +244,7 @@ class SeedService:
             select(LLMModel)
             .join(LLMProvider)
             .where(
-                LLMModel.name == "gemini-2.0-flash",
+                LLMModel.name == model_catalog.DEFAULT_MODELS["google"],
                 LLMProvider.name == "google"
             )
         )

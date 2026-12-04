@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     openai_api_key: str | None = None
     gemini_api_key: str | None = None
     default_llm_provider: Literal["anthropic", "openai", "google"] = "anthropic"
-    default_llm_model: str = "claude-sonnet-4-20250514"
+    default_llm_model: str = "claude-sonnet-5-5"  # see src/agent/model_catalog.py
 
     # Fingerprints
     fingerprints_path: str = "./config/fingerprints/devices.json"

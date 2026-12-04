@@ -28,7 +28,7 @@ Comprehensive documentation for the MobileDroid AI-powered Android automation pl
 #### 🏗️ **Architecture**
 - FastAPI backend with PostgreSQL
 - Next.js frontend with real-time updates
-- Claude 4.5 Sonnet AI integration
+- Claude Sonnet 5.5 AI integration
 - Docker containerized Android devices
 
 #### 🚀 **Deployment**
@@ -75,7 +75,7 @@ docs/
 ### Key Technologies
 - **Backend**: Python 3.11, FastAPI, PostgreSQL, SQLAlchemy
 - **Frontend**: Next.js 14, React, TypeScript, TanStack Query
-- **AI**: Claude 4.5 Sonnet, Computer Vision, Natural Language Processing
+- **AI**: Claude Sonnet 5.5, Computer Vision, Natural Language Processing
 - **Android**: Redroid containers, ADB automation, UI hierarchy analysis
 - **Infrastructure**: Docker, AWS EC2, Terraform
 
@@ -105,7 +105,7 @@ For technical issues and questions:
 This documentation corresponds to:
 - **Project Version**: 0.1.0
 - **Agent Location**: `lib/agent/` (moved from `packages/agent/`)
-- **Claude Model**: claude-sonnet-4-5-20250929
+- **Claude Model**: claude-sonnet-5-5 (see `packages/api/src/agent/model_catalog.py`)
 - **Database**: PostgreSQL with SQLAlchemy async support
 - **Deployment**: AWS EC2 with Docker Compose
 
