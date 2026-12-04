@@ -136,8 +136,7 @@ class TestDockerServiceContainerCreation:
                 fingerprint={"model": "Pixel 7", "brand": "google", "manufacturer": "Google", "screen": {"width": 1080, "height": 2400, "dpi": 420}},
             )
 
-            existing_container.stop.assert_called_once()
-            existing_container.remove.assert_called_once()
+            existing_container.remove.assert_called_with(force=True)
 
 
 @pytest.mark.asyncio

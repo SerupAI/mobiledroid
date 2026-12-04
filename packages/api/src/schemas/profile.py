@@ -56,6 +56,16 @@ class ProxyConfig(BaseModel):
     port: int | None = Field(default=None, ge=1, le=65535)
     username: str | None = Field(default=None, max_length=255)
     password: str | None = Field(default=None, max_length=255)
+    # How traffic reaches the proxy:
+    #   tunnel - all TCP/UDP/DNS of the phone goes through the proxy (SOCKS5
+    #            only); nothing can reach the internet any other way.
+    #   system - Android's global HTTP proxy; apps can ignore it.
+    # Default: tunnel for SOCKS5, system for HTTP.
+    mode: Literal["tunnel", "system"] | None = None
+    # Where the proxy exits, so the phone's SIM, clock and language match it.
+    country: str | None = Field(default=None, max_length=2, examples=["us"])
+    carrier: str | None = Field(default=None, max_length=32, examples=["tmobile", "att", "verizon"])
+    timezone: str | None = Field(default=None, max_length=64, examples=["America/Chicago"])
 
 
 class ProfileCreate(BaseModel):

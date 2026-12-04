@@ -1,5 +1,6 @@
 """Fingerprint service for managing device fingerprints."""
 
+import base64
 import json
 import random
 import secrets
@@ -12,6 +13,7 @@ from typing import Any
 import structlog
 
 from src.config import settings
+from src.services import device_identity
 
 logger = structlog.get_logger()
 
@@ -129,8 +131,13 @@ class FingerprintService:
                 "region": "US",
             }
         else:
-            # Pick a random device profile
-            base = random.choice(fingerprints).copy()
+            # Only devices that shipped the Android release the image runs:
+            # claiming Android 13 while running 14 is detectable.
+            matching = [
+                f for f in fingerprints
+                if str(f.get("android_version")) == device_identity.IMAGE_ANDROID_VERSION
+            ] or fingerprints
+            base = random.choice(matching).copy()
 
         # Generate unique identifiers
         base["android_id"] = secrets.token_hex(8)  # 16 char hex string
@@ -274,82 +281,67 @@ class FingerprintService:
             },
         }
 
-    def fingerprint_to_env(self, fingerprint: dict[str, Any]) -> dict[str, str]:
-        """Convert fingerprint dict to environment variables for Docker.
+    def complete_fingerprint(self, fingerprint: dict[str, Any]) -> dict[str, Any]:
+        """Fill in what a stored fingerprint is missing, and pin its IDs.
 
-        Converts 25+ fingerprint parameters to Docker environment variables
-        that will be used by inject-fingerprint.sh at container boot.
+        Profiles created through the API only keep the fields of the
+        DeviceFingerprint schema (no build ID, platform, bootloader...). The
+        rest is taken from the catalog entry with the same model. Unique IDs
+        are generated once here so the caller can persist them: a phone whose
+        serial or Android ID changes on every boot looks like a new device.
         """
-        screen = fingerprint.get("screen", {})
-        supported_abis = fingerprint.get("supported_abis", ["arm64-v8a", "armeabi-v7a", "armeabi"])
+        fp = dict(fingerprint or {})
+        catalog = next(
+            (
+                d for d in self._fingerprints.values()
+                if d.get("model", "").lower() == (fp.get("model") or "").lower()
+            ),
+            None,
+        )
+        if catalog:
+            for key, value in catalog.items():
+                if key in ("id", "name"):
+                    continue
+                if fp.get(key) in (None, "", [], {}):
+                    fp[key] = value
 
-        return {
-            # Device identity
-            "DEVICE_MODEL": fingerprint.get("model", ""),
-            "DEVICE_BRAND": fingerprint.get("brand", ""),
-            "DEVICE_MANUFACTURER": fingerprint.get("manufacturer", ""),
-            "DEVICE_PRODUCT": fingerprint.get("product", fingerprint.get("model", "")),
-            "DEVICE_NAME": fingerprint.get("device", fingerprint.get("product", "")),
-            # Build info
-            "BUILD_FINGERPRINT": fingerprint.get("build_fingerprint", ""),
-            "BUILD_ID": fingerprint.get("build_id", ""),
-            "BUILD_DISPLAY": fingerprint.get("build_display", ""),
-            "BUILD_INCREMENTAL": fingerprint.get("build_incremental", ""),
-            "BUILD_TYPE": fingerprint.get("build_type", "user"),
-            "BUILD_TAGS": fingerprint.get("build_tags", "release-keys"),
-            # Android version
-            "SDK_VERSION": fingerprint.get("sdk_version", "34"),
-            "ANDROID_VERSION": fingerprint.get("android_version", "14"),
-            # Hardware
-            "HARDWARE": fingerprint.get("hardware", ""),
-            "BOARD": fingerprint.get("board", ""),
-            "PLATFORM": fingerprint.get("platform", fingerprint.get("board", "")),
-            "BOOTLOADER": fingerprint.get("bootloader", "unknown"),
-            "CPU_ABI": fingerprint.get("cpu_abi", "arm64-v8a"),
-            "SUPPORTED_ABIS": ",".join(supported_abis),
-            # Display
+        if not fp.get("android_id"):
+            fp["android_id"] = secrets.token_hex(8)
+        if not fp.get("serial"):
+            fp["serial"] = self._generate_serial(fp.get("brand", ""))
+        if not fp.get("wifi_mac") and fp.get("wifi_mac_prefix"):
+            fp["wifi_mac"] = self._generate_mac(fp["wifi_mac_prefix"])
+        return fp
+
+    def fingerprint_to_env(
+        self, fingerprint: dict[str, Any], proxy: dict[str, Any] | None = None
+    ) -> dict[str, str]:
+        """Environment for a profile container.
+
+        DEVICE_WIDTH/HEIGHT/DPI drive redroid's display; MD_* values are
+        written to a file by the entrypoint and applied inside Android after
+        boot (see docker/scripts/mobiledroid-runtime.sh).
+        """
+        fp = self.complete_fingerprint(fingerprint)
+        screen = fp.get("screen", {}) or {}
+        env = {
             "DEVICE_WIDTH": str(screen.get("width", 1080)),
             "DEVICE_HEIGHT": str(screen.get("height", 2400)),
             "DEVICE_DPI": str(screen.get("dpi", 420)),
-            "REFRESH_RATE": str(screen.get("refresh_rate", 60)),
-            # Graphics (WebGL spoofing)
-            "GL_RENDERER": fingerprint.get("gl_renderer", ""),
-            "GL_VENDOR": fingerprint.get("gl_vendor", ""),
-            # Network MAC prefixes (for generating unique MACs)
-            "WIFI_MAC_PREFIX": fingerprint.get("wifi_mac_prefix", ""),
-            "BLUETOOTH_MAC_PREFIX": fingerprint.get("bluetooth_mac_prefix", ""),
-            # Serial/IDs (generated at runtime if not provided)
-            "ANDROID_ID": fingerprint.get("android_id", ""),
-            "DEVICE_SERIAL": fingerprint.get("serial", ""),
-            # Locale/Region
-            "TIMEZONE": fingerprint.get("timezone", "America/New_York"),
-            "LOCALE": fingerprint.get("locale", "en_US"),
-            "LANGUAGE": fingerprint.get("language", "en"),
-            "REGION": fingerprint.get("region", "US"),
-            # P1: Google Service IDs
-            "GSF_ID": fingerprint.get("gsf_id", ""),
-            "GAID": fingerprint.get("gaid", ""),
-            # P1: System uptime spoofing
-            "BOOT_TIME": str(fingerprint.get("boot_time", "")),
-            # P1: Browser fingerprint (WebGL/Canvas)
-            **self._browser_fingerprint_to_env(fingerprint.get("browser_fingerprint", {})),
+            **device_identity.build_runtime_env(fp, proxy),
         }
+        cpuinfo = device_identity.render_cpuinfo(fp.get("platform", ""))
+        if cpuinfo:
+            env["MD_CPUINFO_B64"] = base64.b64encode(cpuinfo.encode()).decode()
+        return env
 
-    def _browser_fingerprint_to_env(self, browser_fp: dict[str, Any]) -> dict[str, str]:
-        """Convert browser fingerprint to environment variables."""
-        webgl = browser_fp.get("webgl", {})
-        canvas = browser_fp.get("canvas", {})
-        audio = browser_fp.get("audio", {})
-
-        return {
-            # WebGL spoofing
-            "WEBGL_VENDOR": webgl.get("vendor", "Qualcomm"),
-            "WEBGL_RENDERER": webgl.get("renderer", "Adreno (TM) 730"),
-            # Canvas noise
-            "CANVAS_NOISE_LEVEL": str(canvas.get("noise_level", 2)),
-            # Audio fingerprint
-            "AUDIO_SAMPLE_RATE": str(audio.get("sample_rate", 48000)),
-        }
+    def boot_args(
+        self, fingerprint: dict[str, Any], host_arch: str, hide_debug: bool = False
+    ) -> list[str]:
+        """redroid init arguments that set the device identity (ro.* props)."""
+        fp = self.complete_fingerprint(fingerprint)
+        props = device_identity.build_boot_props(fp, host_arch=host_arch, hide_debug=hide_debug)
+        return device_identity.boot_props_to_args(props)
 
 
 @lru_cache

@@ -1,15 +1,30 @@
 # init-fingerprint.rc
-# Android init service to run fingerprint injection early in boot
+# MobileDroid runtime identity. Device identity (ro.*) is applied earlier, as
+# redroid init arguments; these stages handle what can only be set at runtime.
 
-service fingerprint_inject /system/bin/inject-fingerprint.sh
+service md_runtime_early /system/bin/mobiledroid-runtime.sh early
     class core
     user root
     group root
     oneshot
     disabled
 
-on property:sys.boot_completed=0
-    start fingerprint_inject
+service md_runtime_boot /system/bin/mobiledroid-runtime.sh boot
+    class main
+    user root
+    group root
+    oneshot
+    disabled
 
-on early-init
-    exec -- /system/bin/inject-fingerprint.sh
+service md_battery /system/bin/mobiledroid-runtime.sh battery
+    class main
+    user root
+    group root
+    disabled
+
+on post-fs-data
+    start md_runtime_early
+
+on property:sys.boot_completed=1
+    start md_runtime_boot
+    start md_battery

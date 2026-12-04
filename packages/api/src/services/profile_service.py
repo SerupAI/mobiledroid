@@ -39,7 +39,11 @@ class ProfileService:
         profile = Profile(
             id=str(uuid7()),
             name=data.name,
-            fingerprint=data.fingerprint.model_dump(),
+            # Fill in catalog details and pin unique IDs once, at creation, so
+            # the phone keeps the same serial / Android ID across restarts.
+            fingerprint=self.docker.fingerprint_service.complete_fingerprint(
+                data.fingerprint.model_dump()
+            ),
             proxy=data.proxy.model_dump(),
             proxy_connector_id=data.proxy_connector_id,
             status=ProfileStatus.STOPPED,
@@ -159,6 +163,10 @@ class ProfileService:
 
         try:
             profile.status = ProfileStatus.STARTING
+            # Profiles created before IDs were pinned get them now, once.
+            completed = self.docker.fingerprint_service.complete_fingerprint(profile.fingerprint)
+            if completed != profile.fingerprint:
+                profile.fingerprint = completed
             await self.db.flush()
 
             # Create or start container

@@ -170,10 +170,20 @@ class SnapshotService:
             new_profile_name = f"{snapshot.name} (Restored)"
 
         # Create new profile
+        # The restored phone gets its own serial / Android ID / MAC: two phones
+        # sharing one set of hardware IDs is the easiest link a platform can make.
+        from src.schemas.profile import DeviceFingerprint, ProfileCreate, ProxyConfig
+
+        fp_fields = {
+            k: v for k, v in (original_profile.fingerprint or {}).items()
+            if k in DeviceFingerprint.model_fields and k not in ("android_id", "serial")
+        }
         new_profile = await profile_service.create(
-            name=new_profile_name,
-            fingerprint=original_profile.fingerprint,
-            proxy=original_profile.proxy,
+            ProfileCreate(
+                name=new_profile_name,
+                fingerprint=DeviceFingerprint(**fp_fields),
+                proxy=ProxyConfig(**(original_profile.proxy or {})),
+            )
         )
 
         if not new_profile:
@@ -186,14 +196,15 @@ class SnapshotService:
         # Start the profile using the snapshot image
         success = await self.docker_service.start_from_snapshot(
             profile_id=new_profile_id,
-            fingerprint=original_profile.fingerprint,
+            fingerprint=new_profile.fingerprint,
             snapshot_image=snapshot.storage_path,
+            proxy=new_profile.proxy,
         )
 
         if success:
             # Get container info
             containers = await self.docker_service.list_containers(
-                filters={"label": [f"profile_id={new_profile_id}"]}
+                filters={"label": [f"mobiledroid.profile_id={new_profile_id}"]}
             )
             
             if containers:

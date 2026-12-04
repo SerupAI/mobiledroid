@@ -115,6 +115,8 @@ def mock_docker_client() -> MagicMock:
 def mock_fingerprint_service() -> MagicMock:
     """Mock fingerprint service."""
     mock = MagicMock(spec=FingerprintService)
+    mock.complete_fingerprint.side_effect = lambda fp: dict(fp)
+    mock.boot_args.return_value = ["ro.product.model=Pixel 7"]
     mock.fingerprint_to_env.return_value = {
         "DEVICE_MODEL": "Pixel 7",
         "DEVICE_BRAND": "google",
