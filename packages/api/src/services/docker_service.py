@@ -243,6 +243,18 @@ class DockerService:
             )
             raise
 
+    def get_running_proxy_mode(self, container_id: str | None) -> str | None:
+        """Proxy mode a profile container was started with, if it exists."""
+        if not container_id:
+            return None
+        try:
+            container = self.client.containers.get(container_id)
+        except Exception:
+            return None
+        labels = container.labels if isinstance(container.labels, dict) else {}
+        mode = labels.get("mobiledroid.proxy_mode")
+        return mode if isinstance(mode, str) else None
+
     def _network_container_of(self, container: Container) -> Container | None:
         labels = container.labels if isinstance(container.labels, dict) else {}
         name = labels.get("mobiledroid.network_container")
