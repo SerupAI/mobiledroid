@@ -100,7 +100,9 @@ class ProfileService:
         if not profile:
             return None
 
-        is_running = profile.status == ProfileStatus.RUNNING
+        # A starting profile already has a container built from the current
+        # fingerprint, so it is treated like a running one.
+        is_running = profile.status in (ProfileStatus.RUNNING, ProfileStatus.STARTING)
         proxy_changed = False
 
         # Check for non-proxy changes on running profile

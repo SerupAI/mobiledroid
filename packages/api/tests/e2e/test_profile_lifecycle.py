@@ -25,6 +25,21 @@ def _docker_mock():
     mock.proxy_mode.side_effect = lambda proxy: "none"
     return mock
 
+async def _wait_ready(client, mock_docker, mock_adb, profile_id):
+    """Start is asynchronous: make the device look booted, poll /ready once."""
+    mock_docker.get_container_status.side_effect = None
+    mock_docker.get_container_status.return_value = "running"
+    mock_adb.list_devices = AsyncMock(return_value=[f"mobiledroid-{profile_id}:5555"])
+    mock_adb.connect = AsyncMock(return_value=True)
+    mock_adb.screenshot = AsyncMock(return_value=b"\x89PNG" + b"\x00" * 10)
+    mock_adb.set_proxy = AsyncMock(return_value=True)
+    ready = await client.get(f"/profiles/{profile_id}/ready")
+    assert ready.status_code == 200
+    assert ready.json()["ready"] is True, ready.json()
+    profile = await client.get(f"/profiles/{profile_id}")
+    assert profile.json()["status"] == "running"
+    return profile.json()
+
 @pytest.mark.asyncio
 class TestProfileLifecycleE2E:
     """End-to-end tests for complete profile lifecycle."""
@@ -67,8 +82,8 @@ class TestProfileLifecycleE2E:
             # Step 2: Start profile
             start_response = await client.post(f"/profiles/{profile_id}/start")
             assert start_response.status_code == 200
-            started_profile = start_response.json()
-            assert started_profile["status"] == "running"
+            assert start_response.json()["status"] == "starting"
+            started_profile = await _wait_ready(client, mock_docker, mock_adb, profile_id)
             assert started_profile["container_id"] is not None
             assert started_profile["adb_port"] is not None
 
@@ -153,7 +168,8 @@ class TestProfileLifecycleE2E:
             for profile_id in profile_ids:
                 response = await client.post(f"/profiles/{profile_id}/start")
                 assert response.status_code == 200
-                assert response.json()["status"] == "running"
+                assert response.json()["status"] == "starting"
+                await _wait_ready(client, mock_docker, mock_adb, profile_id)
 
             # Stop all profiles
             for profile_id in profile_ids:
@@ -206,8 +222,9 @@ class TestProfileLifecycleE2E:
             mock_docker.get_container_status.return_value = None  # No container yet
             start1_response = await client.post(f"/profiles/{profile_id}/start")
             assert start1_response.status_code == 200
-            assert start1_response.json()["status"] == "running"
+            assert start1_response.json()["status"] == "starting"
             container_state["running"] = True
+            await _wait_ready(client, mock_docker, mock_adb, profile_id)
 
             # First stop
             stop1_response = await client.post(f"/profiles/{profile_id}/stop")
@@ -219,7 +236,9 @@ class TestProfileLifecycleE2E:
             mock_docker.get_container_status.return_value = "exited"
             start2_response = await client.post(f"/profiles/{profile_id}/start")
             assert start2_response.status_code == 200
-            assert start2_response.json()["status"] == "running"
+            assert start2_response.json()["status"] == "starting"
+            mock_docker.start_container.assert_awaited()
+            await _wait_ready(client, mock_docker, mock_adb, profile_id)
 
             # Cleanup
             await client.delete(f"/profiles/{profile_id}")
@@ -229,7 +248,7 @@ class TestProfileLifecycleE2E:
 class TestErrorRecoveryE2E:
     """End-to-end tests for error scenarios and recovery."""
 
-    async def test_profile_start_boot_failure_recovery(self, client, sample_profile_data):
+    async def test_profile_start_waits_for_boot(self, client, sample_profile_data):
         """Test recovery when Android boot fails."""
         with patch("src.routers.profiles.DockerService") as mock_docker_cls, \
              patch("src.routers.profiles.ADBService") as mock_adb_cls:
@@ -262,15 +281,16 @@ class TestErrorRecoveryE2E:
             create_response = await client.post("/profiles", json=sample_profile_data)
             profile_id = create_response.json()["id"]
 
-            # First start - boot fails
-            start1_response = await client.post(f"/profiles/{profile_id}/start")
-            assert start1_response.status_code == 200
-            assert start1_response.json()["status"] == "error"
+            # Start returns at once; until the container runs, /ready says so
+            start_response = await client.post(f"/profiles/{profile_id}/start")
+            assert start_response.status_code == 200
+            assert start_response.json()["status"] == "starting"
+            mock_docker.get_container_status.return_value = "created"
+            not_ready = await client.get(f"/profiles/{profile_id}/ready")
+            assert not_ready.json()["ready"] is False
 
-            # Second start - boot succeeds
-            start2_response = await client.post(f"/profiles/{profile_id}/start")
-            assert start2_response.status_code == 200
-            assert start2_response.json()["status"] == "running"
+            # Once Android is up, the profile turns running
+            await _wait_ready(client, mock_docker, mock_adb, profile_id)
 
             # Cleanup
             await client.post(f"/profiles/{profile_id}/stop")
