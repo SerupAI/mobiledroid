@@ -181,7 +181,7 @@ class ProfileService:
                         profile_id=profile.id,
                         name=profile.name,
                         fingerprint=profile.fingerprint,
-                        proxy=profile.proxy,
+                        proxy=await self._effective_proxy(profile),
                     )
                     profile.container_id = container_id
                     profile.adb_port = adb_port
@@ -191,7 +191,7 @@ class ProfileService:
                     profile_id=profile.id,
                     name=profile.name,
                     fingerprint=profile.fingerprint,
-                    proxy=profile.proxy,
+                    proxy=await self._effective_proxy(profile),
                 )
                 profile.container_id = container_id
                 profile.adb_port = adb_port
@@ -269,7 +269,7 @@ class ProfileService:
                         profile_id=profile.id,
                         name=profile.name,
                         fingerprint=profile.fingerprint,
-                        proxy=profile.proxy,
+                        proxy=await self._effective_proxy(profile),
                     )
                     profile.container_id = container_id
                     profile.adb_port = adb_port
@@ -279,7 +279,7 @@ class ProfileService:
                     profile_id=profile.id,
                     name=profile.name,
                     fingerprint=profile.fingerprint,
-                    proxy=profile.proxy,
+                    proxy=await self._effective_proxy(profile),
                 )
                 profile.container_id = container_id
                 profile.adb_port = adb_port
@@ -481,18 +481,12 @@ class ProfileService:
         result["message"] = "Device ready"
         return result
 
-    async def _apply_proxy_settings(self, profile: Profile) -> bool:
-        """Apply proxy settings to a running profile.
+    async def _effective_proxy(self, profile: Profile) -> dict[str, Any] | None:
+        """The proxy a profile should use right now, or None for no proxy.
 
-        Checks proxy_connector_id first, then falls back to manual proxy config.
+        A connector (e.g. Tailscale) wins over the manual config. Returns the
+        stored dict (with country/carrier/mode) for manual proxies.
         """
-        proxy_type = "none"
-        host = None
-        port = None
-        username = None
-        password = None
-
-        # Check for connector-based proxy first
         if profile.proxy_connector_id:
             try:
                 from src.connectors import connector_registry
@@ -500,18 +494,15 @@ class ProfileService:
 
                 connector = connector_registry.get(profile.proxy_connector_id)
                 if connector and isinstance(connector, ProxyConnector) and connector.is_enabled:
-                    proxy_config = await connector.get_proxy_config()
-                    if proxy_config:
-                        proxy_type = proxy_config.type
-                        host = proxy_config.host
-                        port = proxy_config.port
-                        username = proxy_config.username
-                        password = proxy_config.password
-                        logger.info(
-                            "Using connector proxy",
-                            profile_id=profile.id,
-                            connector_id=profile.proxy_connector_id,
-                        )
+                    cfg = await connector.get_proxy_config()
+                    if cfg and cfg.type != "none":
+                        return {
+                            "type": cfg.type,
+                            "host": cfg.host,
+                            "port": cfg.port,
+                            "username": cfg.username,
+                            "password": cfg.password,
+                        }
             except Exception as e:
                 logger.warning(
                     "Failed to get proxy from connector",
@@ -519,15 +510,49 @@ class ProfileService:
                     connector_id=profile.proxy_connector_id,
                     error=str(e),
                 )
+        proxy = profile.proxy or {}
+        if proxy.get("type", "none") == "none" or not proxy.get("host"):
+            return None
+        return proxy
 
-        # Fall back to manual proxy config if no connector proxy
-        if proxy_type == "none":
-            proxy = profile.proxy or {}
-            proxy_type = proxy.get("type", "none")
-            host = proxy.get("host")
-            port = proxy.get("port")
-            username = proxy.get("username")
-            password = proxy.get("password")
+    async def _apply_proxy_settings(self, profile: Profile) -> bool:
+        """Apply proxy settings to a running profile.
+
+        Checks proxy_connector_id first, then falls back to manual proxy config.
+        """
+        proxy = await self._effective_proxy(profile)
+        mode = self.docker.proxy_mode(proxy)
+        if mode == "tunnel":
+            # The phone's whole network already goes through the proxy via its
+            # sidecar; an Android-level proxy on top would break it. Proxy
+            # changes on a running tunnel profile apply on the next start.
+            running_mode = self.docker.get_running_proxy_mode(profile.container_id)
+            if running_mode != "tunnel":
+                logger.warning(
+                    "Proxy changed to tunnel mode: restart the profile to apply it",
+                    profile_id=profile.id,
+                )
+            return True
+        if mode == "none" and self.docker.get_running_proxy_mode(profile.container_id) == "tunnel":
+            logger.warning(
+                "Proxy removed from a tunnel profile: restart the profile to apply it",
+                profile_id=profile.id,
+            )
+            return True
+
+        proxy = proxy or {}
+        proxy_type = proxy.get("type", "none")
+        host = proxy.get("host")
+        port = proxy.get("port")
+        username = proxy.get("username")
+        password = proxy.get("password")
+        if proxy_type == "http" and username:
+            logger.warning(
+                "Android's system proxy cannot send a username/password; this "
+                "proxy will refuse the phone. Use the SOCKS5 endpoint (tunnel "
+                "mode) or allow-list the server's IP with the provider.",
+                profile_id=profile.id,
+            )
 
         if proxy_type == "none":
             return True  # No proxy to configure

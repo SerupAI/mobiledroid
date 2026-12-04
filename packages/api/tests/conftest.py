@@ -143,6 +143,8 @@ def mock_docker_service(mock_docker_client, mock_fingerprint_service) -> MagicMo
     mock = MagicMock(spec=DockerService)
     mock.client = mock_docker_client
     mock.fingerprint_service = mock_fingerprint_service
+    mock.proxy_mode.side_effect = DockerService.proxy_mode
+    mock.get_running_proxy_mode.return_value = None
 
     # Async method mocks
     mock.create_container = AsyncMock(return_value=("test-container-id", 5555))
