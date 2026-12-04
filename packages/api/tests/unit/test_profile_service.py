@@ -196,7 +196,7 @@ class TestProfileServiceUpdate:
 
         data = ProfileUpdate(name="Should Fail")
 
-        with pytest.raises(ValueError, match="Cannot update a running profile"):
+        with pytest.raises(ValueError, match="Cannot update name or fingerprint on a running profile"):
             await service.update(running_profile.id, data)
 
     async def test_update_profile_not_found(

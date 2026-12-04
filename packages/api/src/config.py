@@ -40,6 +40,14 @@ class Settings(BaseSettings):
     # Docker
     docker_network: str = "mobiledroid_network"
     redroid_image: str = "mobiledroid/redroid-custom:latest"
+    # Host CPU architecture for profile containers: "auto" asks Docker.
+    # ARM hosts (e.g. AWS Graviton) can claim ARM ABIs honestly.
+    host_arch: str = "auto"
+    # Report ro.debuggable=0 / ro.secure=1. Off until tested on your host:
+    # adbd must still accept the API's connection with it on.
+    hide_debug_props: bool = False
+    # Sidecar that routes a profile's whole network through its proxy.
+    tunnel_image: str = "xjasonlyu/tun2socks:v2.7.0"
 
     # ADB
     adb_host: str = "localhost"

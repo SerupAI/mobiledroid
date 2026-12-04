@@ -1,90 +1,74 @@
-#!/bin/bash
+#!/system/bin/sh
 # entrypoint.sh
-# Custom entrypoint for MobileDroid redroid containers
-# Handles fingerprint injection and redroid initialization
+# Custom entrypoint for MobileDroid redroid containers.
+#
+# Runs BEFORE Android's init, as root, with the container environment. That
+# matters because Android init starts its services with an EMPTY environment:
+# anything the in-Android scripts need has to be written to a file here.
+#
+# Identity (ro.* properties) is NOT set here. The API passes it as redroid init
+# arguments (ro.product.model=... etc.), which redroid applies before
+# build.prop is read. setprop cannot change ro.* values afterwards.
 
 set -e
 
 LOG_PREFIX="[MobileDroid]"
+log_info() { echo "$LOG_PREFIX $1"; }
 
-log_info() {
-    echo "$LOG_PREFIX $1"
-}
+STATE_DIR="/data/local/tmp/mobiledroid"
+mkdir -p "$STATE_DIR"
+chmod 755 "$STATE_DIR" 2>/dev/null || true
+chmod 755 /system/bin/mobiledroid-runtime.sh 2>/dev/null || true
 
-log_error() {
-    echo "$LOG_PREFIX ERROR: $1" >&2
-}
-
-# Ensure scripts are executable
-chmod +x /system/bin/inject-fingerprint.sh 2>/dev/null || true
-
-# Log startup configuration
 log_info "Starting MobileDroid redroid container"
-log_info "Device: $DEVICE_BRAND $DEVICE_MODEL"
-log_info "Android: $ANDROID_VERSION (SDK $SDK_VERSION)"
-log_info "Screen: ${DEVICE_WIDTH}x${DEVICE_HEIGHT} @ ${DEVICE_DPI}dpi"
+log_info "Device: ${MD_DEVICE_NAME:-default}"
 
-# Build redroid command with fingerprint-related options
+# ------------------------------------------------------------------
+# 1. Values for the post-boot script (carrier, timezone, Android ID...)
+#    Only MD_* variables are written, one per line, shell-quoted.
+# ------------------------------------------------------------------
+ENV_FILE="$STATE_DIR/runtime.env"
+: > "$ENV_FILE"
+for var in $(env | sed -n 's/^\(MD_[A-Z0-9_]*\)=.*/\1/p'); do
+    [ "$var" = "MD_CPUINFO_B64" ] && continue
+    eval "value=\"\${$var}\""
+    # single-quote and escape embedded single quotes
+    printf "%s='%s'\n" "$var" "$(printf '%s' "$value" | sed "s/'/'\\\\''/g")" >> "$ENV_FILE"
+done
+chmod 644 "$ENV_FILE"
+
+# ------------------------------------------------------------------
+# 2. /proc/cpuinfo matching the spoofed SoC (mounted by the runtime script
+#    once Android has set up /proc).
+# ------------------------------------------------------------------
+if [ -n "$MD_CPUINFO_B64" ]; then
+    echo "$MD_CPUINFO_B64" | base64 -d > "$STATE_DIR/cpuinfo" && chmod 444 "$STATE_DIR/cpuinfo"
+    log_info "Prepared cpuinfo for spoofed SoC"
+fi
+
+# ------------------------------------------------------------------
+# 3. redroid display / network arguments
+# ------------------------------------------------------------------
 REDROID_ARGS=""
-
-# GPU settings (prefer hardware acceleration if available)
 if [ -e /dev/dri ]; then
-    log_info "GPU detected, enabling hardware acceleration"
     REDROID_ARGS="$REDROID_ARGS androidboot.redroid_gpu_mode=host"
 else
-    log_info "No GPU detected, using software rendering"
     REDROID_ARGS="$REDROID_ARGS androidboot.redroid_gpu_mode=guest"
 fi
 
-# Screen dimensions
-REDROID_ARGS="$REDROID_ARGS androidboot.redroid_width=$DEVICE_WIDTH"
-REDROID_ARGS="$REDROID_ARGS androidboot.redroid_height=$DEVICE_HEIGHT"
-REDROID_ARGS="$REDROID_ARGS androidboot.redroid_dpi=$DEVICE_DPI"
-
-# FPS setting (30 is smooth enough for automation)
-REDROID_ARGS="$REDROID_ARGS androidboot.redroid_fps=30"
-
-# Proxy configuration if provided
+# System-proxy mode only. In tunnel mode (the default for SOCKS5 proxies) the
+# whole network namespace is routed through the proxy by a sidecar, so no
+# Android-level proxy is set and nothing can bypass it.
 if [ -n "$PROXY_HOST" ] && [ -n "$PROXY_PORT" ]; then
-    log_info "Configuring proxy: $PROXY_HOST:$PROXY_PORT"
+    log_info "System proxy mode: $PROXY_HOST:$PROXY_PORT (apps that ignore it can bypass it)"
+    REDROID_ARGS="$REDROID_ARGS androidboot.redroid_net_proxy_type=static"
     REDROID_ARGS="$REDROID_ARGS androidboot.redroid_net_proxy_host=$PROXY_HOST"
     REDROID_ARGS="$REDROID_ARGS androidboot.redroid_net_proxy_port=$PROXY_PORT"
-
-    if [ -n "$PROXY_USERNAME" ] && [ -n "$PROXY_PASSWORD" ]; then
-        REDROID_ARGS="$REDROID_ARGS androidboot.redroid_net_proxy_username=$PROXY_USERNAME"
-        REDROID_ARGS="$REDROID_ARGS androidboot.redroid_net_proxy_password=$PROXY_PASSWORD"
-    fi
 fi
 
-# Additional redroid options
-REDROID_ARGS="$REDROID_ARGS androidboot.redroid_net_ndns=8.8.8.8"
+# One DNS server. (The previous value "ndns=8.8.8.8" was not a count.)
+REDROID_ARGS="$REDROID_ARGS androidboot.redroid_net_ndns=1 androidboot.redroid_net_dns1=${MD_DNS:-8.8.8.8}"
 
-# Export properties for fingerprint injection to read
-export DEVICE_MODEL DEVICE_BRAND DEVICE_MANUFACTURER DEVICE_PRODUCT
-export BUILD_FINGERPRINT ANDROID_ID DEVICE_SERIAL
-export DEVICE_WIDTH DEVICE_HEIGHT DEVICE_DPI
-export SDK_VERSION ANDROID_VERSION HARDWARE BOARD
-export TIMEZONE LOCALE
-
-# Create a properties file that can be read by the Android system
-PROPS_FILE="/data/local/tmp/mobiledroid_props.sh"
-mkdir -p /data/local/tmp 2>/dev/null || true
-cat > "$PROPS_FILE" << EOF
-DEVICE_MODEL="$DEVICE_MODEL"
-DEVICE_BRAND="$DEVICE_BRAND"
-DEVICE_MANUFACTURER="$DEVICE_MANUFACTURER"
-DEVICE_PRODUCT="$DEVICE_PRODUCT"
-BUILD_FINGERPRINT="$BUILD_FINGERPRINT"
-ANDROID_ID="$ANDROID_ID"
-DEVICE_SERIAL="$DEVICE_SERIAL"
-SDK_VERSION="$SDK_VERSION"
-ANDROID_VERSION="$ANDROID_VERSION"
-HARDWARE="$HARDWARE"
-BOARD="$BOARD"
-EOF
-
-log_info "Starting redroid with args: $REDROID_ARGS"
-
-# Execute the original redroid init
-# The redroid image uses /init as the entry point
+log_info "Booting Android"
+# "$@" carries the API's arguments: display size and the ro.* identity.
 exec /init $REDROID_ARGS "$@"

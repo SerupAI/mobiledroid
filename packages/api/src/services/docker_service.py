@@ -38,7 +38,7 @@ class DockerService:
         used_ports = set()
 
         for container in self.client.containers.list():
-            if container.name.startswith("mobiledroid-"):
+            if container.name.startswith(("mobiledroid-", "mdnet-")):
                 ports = container.ports
                 for port_bindings in ports.values():
                     if port_bindings:
@@ -51,12 +51,138 @@ class DockerService:
 
         raise RuntimeError("No available ports for ADB")
 
+    # ------------------------------------------------------------------
+    # Profile containers
+    # ------------------------------------------------------------------
+
+    def _host_arch(self) -> str:
+        if settings.host_arch != "auto":
+            return settings.host_arch
+        try:
+            return self.client.info().get("Architecture", "x86_64")
+        except Exception:
+            return "x86_64"
+
+    @staticmethod
+    def proxy_mode(proxy: dict[str, Any] | None) -> str:
+        """'tunnel', 'system' or 'none' for a profile's proxy config."""
+        if not proxy or proxy.get("type") in (None, "", "none") or not proxy.get("host"):
+            return "none"
+        mode = proxy.get("mode")
+        if mode in ("tunnel", "system"):
+            if mode == "tunnel" and proxy.get("type") != "socks5":
+                logger.warning(
+                    "Tunnel mode needs a SOCKS5 proxy; falling back to system proxy",
+                    proxy_type=proxy.get("type"),
+                )
+                return "system"
+            return mode
+        return "tunnel" if proxy.get("type") == "socks5" else "system"
+
+    @staticmethod
+    def _proxy_url(proxy: dict[str, Any]) -> str:
+        from urllib.parse import quote
+
+        auth = ""
+        if proxy.get("username"):
+            auth = quote(proxy["username"], safe="")
+            if proxy.get("password"):
+                auth += ":" + quote(proxy["password"], safe="")
+            auth += "@"
+        return f"socks5://{auth}{proxy['host']}:{proxy['port']}"
+
+    def _network_subnets(self) -> list[str]:
+        try:
+            net = self.client.networks.get(settings.docker_network)
+            return [c["Subnet"] for c in net.attrs.get("IPAM", {}).get("Config", []) if c.get("Subnet")]
+        except Exception:
+            return []
+
+    def _remove_if_exists(self, name: str) -> None:
+        try:
+            existing = self.client.containers.get(name)
+            logger.info("Removing existing container", name=name)
+            existing.remove(force=True)
+        except docker.errors.NotFound:
+            pass
+
+    def _run_tunnel(self, profile_id: str, proxy: dict[str, Any], adb_port: int, mac: str | None) -> Container:
+        """Start the network sidecar that owns the profile's network namespace.
+
+        Every packet the phone sends goes into a TUN device and out through the
+        SOCKS5 proxy (TCP and UDP, DNS included). If the proxy or the sidecar
+        goes down the phone has no network at all rather than falling back to
+        the server's own IP. The sidecar carries the `mobiledroid-<id>` DNS
+        alias and the ADB port, so the API reaches the phone exactly as before.
+        """
+        name = f"mdnet-{profile_id}"
+        self._remove_if_exists(name)
+        excluded = ",".join(self._network_subnets())
+        kwargs: dict[str, Any] = {}
+        if mac:
+            kwargs["mac_address"] = mac
+        return self.client.containers.run(
+            settings.tunnel_image,
+            name=name,
+            detach=True,
+            cap_add=["NET_ADMIN"],
+            devices=["/dev/net/tun:/dev/net/tun"],
+            sysctls={"net.ipv6.conf.all.disable_ipv6": "1"},
+            environment={
+                "PROXY": self._proxy_url(proxy),
+                "LOGLEVEL": "warning",
+                "TUN_EXCLUDED_ROUTES": excluded,
+                # Kill switch: if tun0 disappears, traffic is dropped instead
+                # of leaving through eth0 with the server's IP.
+                "EXTRA_COMMANDS": "ip route add blackhole default metric 4096 table 0x22b",
+            },
+            ports={"5555/tcp": adb_port},
+            network=settings.docker_network,
+            networking_config={
+                settings.docker_network: self.client.api.create_endpoint_config(
+                    aliases=[f"mobiledroid-{profile_id}"]
+                )
+            },
+            labels={"mobiledroid.profile_id": profile_id, "mobiledroid.role": "network"},
+            restart_policy={"Name": "unless-stopped"},
+        )
+
+    def _android_run_kwargs(
+        self,
+        profile_id: str,
+        fingerprint: dict[str, Any],
+        proxy: dict[str, Any] | None,
+    ) -> tuple[dict[str, Any], list[str], str]:
+        """Environment and init arguments shared by fresh starts and snapshots."""
+        mode = self.proxy_mode(proxy)
+        env = self.fingerprint_service.fingerprint_to_env(fingerprint, proxy)
+        if mode == "system":
+            env["PROXY_HOST"] = proxy.get("host", "")
+            env["PROXY_PORT"] = str(proxy.get("port", ""))
+            logger.warning(
+                "Profile uses system-proxy mode: apps that ignore Android's proxy "
+                "(and UDP/QUIC traffic) can leave through the server's own IP. "
+                "Use a SOCKS5 proxy for tunnel mode.",
+                profile_id=profile_id,
+            )
+        command = [
+            f"androidboot.redroid_width={env['DEVICE_WIDTH']}",
+            f"androidboot.redroid_height={env['DEVICE_HEIGHT']}",
+            f"androidboot.redroid_dpi={env['DEVICE_DPI']}",
+            "androidboot.redroid_fps=30",
+            *self.fingerprint_service.boot_args(
+                fingerprint, host_arch=self._host_arch(), hide_debug=settings.hide_debug_props
+            ),
+        ]
+        return env, command, mode
+
     async def create_container(
         self,
         profile_id: str,
         name: str,
         fingerprint: dict[str, Any],
         proxy: dict[str, Any] | None = None,
+        image: str | None = None,
     ) -> tuple[str, int]:
         """Create a new redroid container for a profile.
 
@@ -65,75 +191,48 @@ class DockerService:
         """
         container_name = f"mobiledroid-{profile_id}"
         adb_port = self._get_available_port()
-
-        # Build environment variables from fingerprint
-        env = self.fingerprint_service.fingerprint_to_env(fingerprint)
-
-        # Add proxy configuration if provided
-        if proxy and proxy.get("type") != "none":
-            env["PROXY_HOST"] = proxy.get("host", "")
-            env["PROXY_PORT"] = str(proxy.get("port", ""))
-            if proxy.get("username"):
-                env["PROXY_USERNAME"] = proxy.get("username", "")
-            if proxy.get("password"):
-                env["PROXY_PASSWORD"] = proxy.get("password", "")
-
-        # Device configuration for redroid
-        device_width = int(env.get("DEVICE_WIDTH", 1080))
-        device_height = int(env.get("DEVICE_HEIGHT", 2400))
-        device_dpi = int(env.get("DEVICE_DPI", 420))
-
-        # Build command with redroid-specific options
-        command = [
-            f"androidboot.redroid_width={device_width}",
-            f"androidboot.redroid_height={device_height}",
-            f"androidboot.redroid_dpi={device_dpi}",
-            "androidboot.redroid_fps=30",
-            "androidboot.redroid_gpu_mode=guest",
-        ]
+        env, command, mode = self._android_run_kwargs(profile_id, fingerprint, proxy)
+        completed = self.fingerprint_service.complete_fingerprint(fingerprint)
 
         try:
-            # Stop and remove existing container with same name
-            try:
-                existing = self.client.containers.get(container_name)
-                logger.info("Removing existing container", name=container_name)
-                existing.stop(timeout=5)
-                existing.remove()
-            except docker.errors.NotFound:
-                pass
+            self._remove_if_exists(container_name)
+            self._remove_if_exists(f"mdnet-{profile_id}")
 
-            # Create and start the container
-            container = self.client.containers.run(
-                settings.redroid_image,
-                command=command,
-                name=container_name,
-                detach=True,
-                privileged=True,
-                environment=env,
-                ports={
-                    "5555/tcp": adb_port,
-                },
-                network=settings.docker_network,
-                labels={
+            run_kwargs: dict[str, Any] = {
+                "command": command,
+                "name": container_name,
+                "detach": True,
+                "privileged": True,
+                "environment": env,
+                "labels": {
                     "mobiledroid.profile_id": profile_id,
                     "mobiledroid.profile_name": name,
+                    "mobiledroid.proxy_mode": mode,
                 },
-                # Memory and CPU limits
-                mem_limit="4g",
-                cpu_quota=200000,  # 2 CPU cores
-                # Required for Android
-                tmpfs={
-                    "/dev/shm": "size=256m",
-                },
-            )
+                "mem_limit": "4g",
+                "cpu_quota": 200000,  # 2 CPU cores
+                "tmpfs": {"/dev/shm": "size=256m"},
+            }
+
+            if mode == "tunnel":
+                sidecar = self._run_tunnel(profile_id, proxy, adb_port, completed.get("wifi_mac"))
+                run_kwargs["network_mode"] = f"container:{sidecar.id}"
+                run_kwargs["labels"]["mobiledroid.network_container"] = sidecar.name
+            else:
+                run_kwargs["network"] = settings.docker_network
+                run_kwargs["ports"] = {"5555/tcp": adb_port}
+                if completed.get("wifi_mac"):
+                    run_kwargs["mac_address"] = completed["wifi_mac"]
+
+            container = self.client.containers.run(image or settings.redroid_image, **run_kwargs)
 
             logger.info(
                 "Created container",
                 container_id=container.id,
                 name=container_name,
                 adb_port=adb_port,
+                proxy_mode=mode,
             )
-
             return container.id, adb_port
 
         except Exception as e:
@@ -144,10 +243,23 @@ class DockerService:
             )
             raise
 
+    def _network_container_of(self, container: Container) -> Container | None:
+        labels = container.labels if isinstance(container.labels, dict) else {}
+        name = labels.get("mobiledroid.network_container")
+        if not isinstance(name, str) or not name:
+            return None
+        try:
+            return self.client.containers.get(name)
+        except docker.errors.NotFound:
+            return None
+
     async def start_container(self, container_id: str) -> bool:
         """Start a stopped container."""
         try:
             container = self.client.containers.get(container_id)
+            net = self._network_container_of(container)
+            if net is not None and net.status != "running":
+                net.start()
             container.start()
             logger.info("Started container", container_id=container_id)
             return True
@@ -160,6 +272,9 @@ class DockerService:
         try:
             container = self.client.containers.get(container_id)
             container.stop(timeout=timeout)
+            net = self._network_container_of(container)
+            if net is not None:
+                net.stop(timeout=timeout)
             logger.info("Stopped container", container_id=container_id)
             return True
         except Exception as e:
@@ -170,7 +285,10 @@ class DockerService:
         """Remove a container."""
         try:
             container = self.client.containers.get(container_id)
+            net = self._network_container_of(container)
             container.remove(force=force)
+            if net is not None:
+                net.remove(force=True)
             logger.info("Removed container", container_id=container_id)
             return True
         except docker.errors.NotFound:
@@ -310,41 +428,22 @@ class DockerService:
         snapshot_image: str,
         proxy: dict[str, Any] | None = None,
     ) -> bool:
-        """Start a container from a snapshot image."""
-        container_name = f"mobiledroid-{profile_id}"
-        
+        """Start a container from a snapshot image.
+
+        Uses the same launch path as a fresh profile, so the restored phone
+        keeps its identity and its proxy. (Previously a restore started with
+        no proxy at all and went out through the server's own IP.)
+        """
         try:
-            # Stop and remove existing container
-            try:
-                existing = self.client.containers.get(container_name)
-                existing.stop(timeout=5)
-                existing.remove()
-            except docker.errors.NotFound:
-                pass
-
-            # Use snapshot image instead of default
-            container = self.client.containers.run(
+            await self.create_container(
+                profile_id=profile_id,
+                name=f"snapshot-{profile_id}",
+                fingerprint=fingerprint,
+                proxy=proxy,
                 image=snapshot_image,
-                name=container_name,
-                detach=True,
-                privileged=True,
-                network=settings.docker_network,
-                environment={
-                    "ANDROID_ADB_SERVER_ADDRESS": "0.0.0.0",
-                },
-                labels={
-                    "profile_id": profile_id,
-                    "managed_by": "mobiledroid",
-                },
             )
-
-            logger.info(
-                "Started container from snapshot",
-                container_id=container.id,
-                snapshot_image=snapshot_image,
-            )
+            logger.info("Started container from snapshot", snapshot_image=snapshot_image)
             return True
-
         except Exception as e:
             logger.error(
                 "Failed to start from snapshot",

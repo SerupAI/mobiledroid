@@ -53,7 +53,7 @@ services:
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - DOCKER_NETWORK=mobiledroid_network
-      - REDROID_IMAGE=${REDROID_IMAGE:-redroid/redroid:14.0.0-latest}
+      - REDROID_IMAGE=${REDROID_IMAGE:-mobiledroid/redroid-custom:latest}
       - DEBUG=${DEBUG:-false}
     networks:
       - mobiledroid_network
@@ -89,7 +89,7 @@ services:
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - DOCKER_NETWORK=mobiledroid_network
-      - REDROID_IMAGE=${REDROID_IMAGE:-redroid/redroid:14.0.0-latest}
+      - REDROID_IMAGE=${REDROID_IMAGE:-mobiledroid/redroid-custom:latest}
       - DEBUG=${DEBUG:-false}
     networks:
       - mobiledroid_network

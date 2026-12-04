@@ -223,7 +223,9 @@ Even with perfect fingerprinting, IP address matters:
 - **Fingerprint service**: `packages/api/src/services/fingerprint_service.py`
 - **Fingerprint router**: `packages/api/src/routers/fingerprints.py`
 - **Device schemas**: `packages/api/src/schemas/profile.py`
-- **Injection script**: `docker/scripts/inject-fingerprint.sh` (architecture-aware)
+- **Identity builder**: `packages/api/src/services/device_identity.py` (ro.* boot props, carrier/region, cpuinfo)
+- **Container entrypoint**: `docker/scripts/entrypoint.sh` (hands runtime values to Android)
+- **Runtime script**: `docker/scripts/mobiledroid-runtime.sh` (cpuinfo mount, SIM/carrier, region, battery)
 
 ### Browser-Level Fingerprinting (P1)
 - **Protection script**: `docker/scripts/browser-fingerprint-protection.js`
